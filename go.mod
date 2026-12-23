@@ -17,10 +17,10 @@ require (
 	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94
 	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/chromedp/cdproto v0.162.2
+	github.com/chromedp/cdproto v0.162.4
 	github.com/chromedp/chromedp v0.24.8
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/gomarkdown/markdown v0.0.0-20261011113952-f83953680332
 	github.com/google/jsonschema-go v0.4.4
 	github.com/gorilla/sessions v1.4.0
