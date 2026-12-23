@@ -1,3 +1,12 @@
+> [!WARNING]
+> **AI-Modified Unofficial Fork**
+>
+> This repository is an unofficial fork of [asciimoo/nogon](https://github.com/asciimoo/nogon) and is **not** affiliated with, endorsed by, or supported by the upstream maintainers.
+>
+> Dependency security patches, CI workflow removals, and security/performance code modifications in this fork were generated and applied with AI assistance (Antigravity). Although automated builds and tests were run against the changes, please review the diff carefully and **use at your own risk**. Note that some hardening changes alter default behavior (such as blocking server-side outbound fetches to local/LAN/Tailscale addresses and setting `frame-ancestors 'none'` in CSP).
+>
+> For the official upstream project, releases, and documentation, visit [https://github.com/asciimoo/nogon](https://github.com/asciimoo/nogon).
+
 # Nogon
 
 **Your own search engine**
