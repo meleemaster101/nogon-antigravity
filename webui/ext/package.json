@@ -22,7 +22,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@types/chrome": "^0.3.10",
     "playwright": "^1.65.1",
-    "svelte": "^5.61.1",
+    "svelte": "^5.63.0",
     "tailwindcss": "^4.2.1",
     "tw-animate-css": "^1.5.0",
     "vite": "^8.4.4"

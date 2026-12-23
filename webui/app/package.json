@@ -17,10 +17,10 @@
     "@sveltejs/kit": "^3.5.3",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tailwindcss/vite": "^4.3.5",
-    "bits-ui": "^2.24.1",
-    "svelte": "^5.61.1",
+    "bits-ui": "^2.24.3",
+    "svelte": "^5.63.0",
     "tailwindcss": "^4.2.1",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "vite": "^8.4.4"
   },
   "dependencies": {
