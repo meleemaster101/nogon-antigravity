@@ -5,9 +5,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/asciimoo/nogon/files"
+	"github.com/asciimoo/nogon/server/netguard"
 )
+
+var validSubLangPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$`)
 
 // fetchSubtitleText dispatches subtitle downloading based on the sub_language config:
 //   - "auto": use the video's original language reported by yt-dlp
@@ -46,6 +52,12 @@ func downloadSubtitleForLang(ctx context.Context, e *YtdlpExtractor, info *video
 	if ctx.Err() != nil {
 		return ""
 	}
+	if !validSubLangPattern.MatchString(lang) {
+		return ""
+	}
+	if _, err := netguard.ValidateURLScheme(info.WebpageURL); err != nil {
+		return ""
+	}
 	// Check whether any subtitles are available at all.
 	hasManual := len(info.Subtitles[lang]) > 0
 	hasAuto := len(info.AutomaticCaptions[lang]) > 0
@@ -74,7 +86,7 @@ func downloadSubtitleForLang(ctx context.Context, e *YtdlpExtractor, info *video
 		args = append(args, "--write-auto-sub")
 	}
 	args = append(args, e.cookieArgs()...)
-	args = append(args, info.WebpageURL)
+	args = append(args, "--", info.WebpageURL)
 
 	err = e.runJob(ctx, func() error {
 		ctx, cancel := context.WithTimeout(ctx, e.timeout())
@@ -94,7 +106,13 @@ func downloadSubtitleForLang(ctx context.Context, e *YtdlpExtractor, info *video
 		return ""
 	}
 
-	data, err := os.ReadFile(matches[0])
+	f, err := os.Open(matches[0])
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := files.ReadAllBounded(f, maxYtdlpOutputBytes)
 	if err != nil {
 		return ""
 	}

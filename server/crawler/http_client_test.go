@@ -23,6 +23,7 @@ import (
 	"github.com/asciimoo/nogon/config"
 	"github.com/asciimoo/nogon/server/document"
 	"github.com/asciimoo/nogon/server/model"
+	"github.com/asciimoo/nogon/server/netguard"
 	"github.com/asciimoo/nogon/server/testutil"
 )
 
@@ -178,6 +179,7 @@ func TestHTTPFetcherBoundsBodyReads(t *testing.T) {
 }
 
 func TestHTTPFetcherRejectsOversizedHTML(t *testing.T) {
+	netguard.AllowPrivateIPsForTesting(t)
 	// The limit applies to decoded HTML, including bodies without Content-Length.
 	body := bytes.Repeat([]byte("x"), (32<<20)+1)
 	var compressed bytes.Buffer
@@ -279,6 +281,7 @@ func TestRobotsCacheBoundsDownloads(t *testing.T) {
 }
 
 func TestRobotsCacheLimitsDecompressedResponse(t *testing.T) {
+	netguard.AllowPrivateIPsForTesting(t)
 	const limit = 8 * 1024 * 1024
 	const rules = "User-agent: *\nAllow: /\n#"
 	content := rules + strings.Repeat("x", limit+1-len(rules))
@@ -306,6 +309,7 @@ func TestRobotsCacheLimitsDecompressedResponse(t *testing.T) {
 }
 
 func TestHTTPClientRequestSettings(t *testing.T) {
+	netguard.AllowPrivateIPsForTesting(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("User-Agent") != "custom agent" || r.Header.Get("X-Test") != "import" {
 			t.Errorf("request headers = %v", r.Header)

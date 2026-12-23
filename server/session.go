@@ -34,6 +34,11 @@ const configurationLoginKey = "configuration_login"
 
 const configurationLoginMethodKey = "configuration_login_method"
 
+const (
+	sessionRefreshInterval = time.Hour
+	loadedExpiresAtKey     = "_loaded_expires_at"
+)
+
 func recordConfigurationLogin(c *webContext, session *sessions.Session, method string) {
 	if lease, ok := c.Request.Context().Value(runtimeRequestKey{}).(*runtimeRequest); ok {
 		session.Values[configurationLoginKey] = lease.generation.authID
@@ -106,6 +111,7 @@ func (s *databaseSessionStore) New(r *http.Request, name string) (*sessions.Sess
 	if err := decodeSessionValues(record.Data, &session.Values); err != nil {
 		return session, err
 	}
+	session.Values[loadedExpiresAtKey] = record.ExpiresAt.Unix()
 	s.maybeCleanup(now)
 	session.ID = cookie.Value
 	session.IsNew = false
@@ -123,11 +129,19 @@ func (s *databaseSessionStore) Save(_ *http.Request, w http.ResponseWriter, sess
 		return nil
 	}
 
-	data, err := encodeSessionValues(session.Values)
+	persistedValues := make(map[any]any, len(session.Values))
+	for k, v := range session.Values {
+		if k == loadedExpiresAtKey {
+			continue
+		}
+		persistedValues[k] = v
+	}
+	data, err := encodeSessionValues(persistedValues)
 	if err != nil {
 		return err
 	}
 	now := time.Now()
+	expiresAt := now.Add(s.maxAge)
 	if session.ID == "" {
 		token, err := newSessionToken()
 		if err != nil {
@@ -137,15 +151,16 @@ func (s *databaseSessionStore) Save(_ *http.Request, w http.ResponseWriter, sess
 		if err := model.CreateWebSession(&model.WebSession{
 			TokenHash: sessionTokenHash(token),
 			Data:      data,
-			ExpiresAt: now.Add(s.maxAge),
+			ExpiresAt: expiresAt,
 		}); err != nil {
 			return err
 		}
 		session.IsNew = false
-	} else if err := model.UpdateWebSession(sessionTokenHash(session.ID), data, now.Add(s.maxAge)); err != nil {
+	} else if err := model.UpdateWebSession(sessionTokenHash(session.ID), data, expiresAt); err != nil {
 		return err
 	}
 
+	session.Values[loadedExpiresAtKey] = expiresAt.Unix()
 	http.SetCookie(w, sessions.NewCookie(session.Name(), session.ID, session.Options))
 	s.maybeCleanup(now)
 	return nil
@@ -160,6 +175,7 @@ func (s *databaseSessionStore) Rotate(session *sessions.Session) error {
 	}
 	session.ID = ""
 	session.IsNew = true
+	delete(session.Values, loadedExpiresAtKey)
 	return nil
 }
 
@@ -167,6 +183,12 @@ func (s *databaseSessionStore) Refresh(r *http.Request, w http.ResponseWriter, n
 	session, err := s.Get(r, name)
 	if err != nil || session.ID == "" {
 		return err
+	}
+	if expUnix, ok := session.Values[loadedExpiresAtKey].(int64); ok {
+		refreshThreshold := s.maxAge - sessionRefreshInterval
+		if refreshThreshold > 0 && time.Unix(expUnix, 0).After(time.Now().Add(refreshThreshold)) {
+			return nil
+		}
 	}
 	return session.Save(r, w)
 }

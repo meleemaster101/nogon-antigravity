@@ -21,12 +21,14 @@ import (
 	"github.com/asciimoo/nogon/config"
 	"github.com/asciimoo/nogon/logging"
 	"github.com/asciimoo/nogon/server/extractor/sdk"
+	"github.com/asciimoo/nogon/server/netguard"
 )
 
 const (
 	cacheTTL                 = 10 * time.Minute
 	maxCacheSize             = 500
-	maxThumbSize             = 5 << 20 // 5 MB
+	maxThumbSize             = 5 << 20  // 5 MB
+	maxYtdlpOutputBytes      = 16 << 20 // 16 MiB
 	defaultMaxConcurrentJobs = 2
 )
 
@@ -421,7 +423,28 @@ func (e *YtdlpExtractor) pruneCache() {
 	}
 }
 
+type limitedOutputBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	cancel   context.CancelFunc
+	exceeded bool
+}
+
+func (b *limitedOutputBuffer) Write(p []byte) (int, error) {
+	if len(p) > b.limit-b.buf.Len() {
+		b.exceeded = true
+		if b.cancel != nil {
+			b.cancel()
+		}
+		return 0, fmt.Errorf("yt-dlp output exceeds %d MiB limit", b.limit>>20)
+	}
+	return b.buf.Write(p)
+}
+
 func (e *YtdlpExtractor) fetchInfo(ctx context.Context, videoURL string) (*videoInfo, error) {
+	if _, err := netguard.ValidateURLScheme(videoURL); err != nil {
+		return nil, fmt.Errorf("invalid video URL: %w", err)
+	}
 	args := []string{
 		"--dump-json",
 		"--no-download",
@@ -436,7 +459,7 @@ func (e *YtdlpExtractor) fetchInfo(ctx context.Context, videoURL string) (*video
 			}
 		}
 	}
-	args = append(args, videoURL)
+	args = append(args, "--", videoURL)
 
 	var out []byte
 	var stderr bytes.Buffer
@@ -444,12 +467,17 @@ func (e *YtdlpExtractor) fetchInfo(ctx context.Context, videoURL string) (*video
 		ctx, cancel := context.WithTimeout(ctx, e.timeout())
 		defer cancel()
 
+		stdout := &limitedOutputBuffer{limit: maxYtdlpOutputBytes, cancel: cancel}
 		// #nosec G204 -- binary path and args are admin-configured, not user input.
 		cmd := exec.CommandContext(ctx, e.binary(), args...)
+		cmd.Stdout = stdout
 		cmd.Stderr = &stderr
 		log.Debug().Str("url", logging.URL(videoURL)).Msg("yt-dlp executing")
-		var err error
-		out, err = cmd.Output()
+		err := cmd.Run()
+		if stdout.exceeded {
+			return fmt.Errorf("yt-dlp output exceeds %d MiB limit", maxYtdlpOutputBytes>>20)
+		}
+		out = stdout.buf.Bytes()
 		return err
 	})
 	if err != nil {
@@ -470,6 +498,9 @@ func (e *YtdlpExtractor) downloadThumbnail(ctx context.Context, thumbnailURL str
 	if thumbnailURL == "" {
 		return ""
 	}
+	if _, err := netguard.ValidateURLScheme(thumbnailURL); err != nil {
+		return ""
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, e.timeout())
 	defer cancel()
@@ -478,7 +509,7 @@ func (e *YtdlpExtractor) downloadThumbnail(ctx context.Context, thumbnailURL str
 	if err != nil {
 		return ""
 	}
-	cli := &http.Client{Timeout: e.timeout()}
+	cli := netguard.NewSafeClient(e.timeout(), nil)
 	resp, err := cli.Do(req)
 	if err != nil {
 		return ""

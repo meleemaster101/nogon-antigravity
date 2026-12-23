@@ -3,10 +3,18 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
 const chromeExtensionOrigin = "chrome-extension://cciilamhchpmbdnniabclekddabkifhb"
+
+const defaultExtensionCORSAllowHeaders = "Content-Type, X-Access-Token, X-Nogon-Public, X-Hister-Public, X-CSRF-Token, Authorization"
+
+var (
+	extensionUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	headerTokenPattern   = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+)
 
 // Paths the official Chrome/Firefox extensions and the unofficial Safari
 // port are allowed to call without a web-session CSRF token. Keep this in
@@ -25,13 +33,16 @@ var browserExtensionAPIPaths = map[string]struct{}{
 }
 
 func trustedBrowserExtensionOrigin(origin string) bool {
-	switch {
-	case strings.HasPrefix(origin, "moz-extension://"):
+	if origin == chromeExtensionOrigin {
 		return true
-	case strings.HasPrefix(origin, "safari-web-extension://"):
-		return true
-	case origin == chromeExtensionOrigin:
-		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" {
+		return false
+	}
+	switch u.Scheme {
+	case "moz-extension", "safari-web-extension":
+		return extensionUUIDPattern.MatchString(u.Hostname())
 	default:
 		return false
 	}
@@ -59,17 +70,41 @@ func browserExtensionRequest(r *http.Request) bool {
 	return trustedBrowserExtensionOrigin(referrer.Scheme + "://" + referrer.Host)
 }
 
+func allowedCORSHeaderName(name string) bool {
+	if !headerTokenPattern.MatchString(name) {
+		return false
+	}
+	lower := strings.ToLower(name)
+	switch lower {
+	case "content-type", "authorization", "accept":
+		return true
+	case "cookie", "host", "origin", "referer", "connection", "content-length", "transfer-encoding":
+		return false
+	}
+	if strings.HasPrefix(lower, "sec-") || strings.HasPrefix(lower, "proxy-") {
+		return false
+	}
+	return strings.HasPrefix(lower, "x-")
+}
+
 // extensionCORSAllowHeaders returns the response Access-Control-Allow-Headers
 // value. Safari preflights every extension fetch and lists the actual request
-// headers in Access-Control-Request-Headers; echoing that list keeps
-// user-configured custom headers (reverse-proxy auth, etc.) working. When no
-// preflight header is present, fall back to the headers the extension always
-// sends.
+// headers in Access-Control-Request-Headers; validating each header keeps
+// user-configured custom headers (reverse-proxy auth, etc.) working while
+// rejecting forbidden or malformed headers.
 func extensionCORSAllowHeaders(r *http.Request) string {
-	if requested := r.Header.Get("Access-Control-Request-Headers"); requested != "" {
-		return requested
+	requested := r.Header.Get("Access-Control-Request-Headers")
+	if requested == "" {
+		return defaultExtensionCORSAllowHeaders
 	}
-	return "Content-Type, X-Access-Token, X-Nogon-Public, X-Hister-Public, X-CSRF-Token, Authorization"
+	parts := strings.Split(requested, ",")
+	for _, part := range parts {
+		name := strings.TrimSpace(part)
+		if name == "" || !allowedCORSHeaderName(name) {
+			return defaultExtensionCORSAllowHeaders
+		}
+	}
+	return requested
 }
 
 // withExtensionCORS answers CORS preflight and attaches CORS headers for
@@ -94,6 +129,7 @@ func withExtensionCORS(next http.Handler) http.Handler {
 		h.Set("Access-Control-Allow-Credentials", "true")
 		h.Set("Access-Control-Max-Age", "600")
 		h.Add("Vary", "Origin")
+		h.Add("Vary", "Access-Control-Request-Headers")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

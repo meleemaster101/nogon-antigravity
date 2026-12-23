@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/asciimoo/nogon/config"
@@ -40,7 +42,9 @@ func Init(c *config.Config) error {
 }
 
 // InitReadOnly opens an existing database without running migrations.
-// SQLite connections use read only access without file locking.
+// SQLite connections use read only access without file locking for rollback
+// journal databases, and normal read-only access for WAL databases so readers
+// can inspect live state without blocking writers.
 func InitReadOnly(c *config.Config) error {
 	return initDatabase(c, ReadOnly)
 }
@@ -68,13 +72,36 @@ func initDatabase(c *config.Config, accessMode AccessMode) error {
 			return err
 		}
 	case config.Sqlite:
+		rawDSN := dsn
 		if accessMode == ReadOnly {
 			path := (&url.URL{Path: filepath.ToSlash(dsn)}).EscapedPath()
-			dsn = "file:" + path + "?mode=ro&nolock=1"
+			if _, statErr := os.Stat(dsn + "-wal"); statErr == nil {
+				dsn = "file:" + path + "?mode=ro"
+			} else {
+				dsn = "file:" + path + "?mode=ro&nolock=1"
+			}
 		}
 		DB, err = gorm.Open(sqlite.Open(dsn), dbCfg)
 		if err != nil {
 			return err
+		}
+		sqlDB, err := DB.DB()
+		if err != nil {
+			return err
+		}
+		sqlDB.SetMaxOpenConns(1)
+		if accessMode == ReadWrite {
+			if err := DB.Exec("PRAGMA busy_timeout = 5000").Error; err != nil {
+				return fmt.Errorf("failed to set SQLite busy_timeout: %w", err)
+			}
+			if rawDSN != ":memory:" && !strings.Contains(rawDSN, "mode=memory") {
+				if err := DB.Exec("PRAGMA journal_mode = WAL").Error; err != nil {
+					return fmt.Errorf("failed to enable SQLite WAL mode: %w", err)
+				}
+				if err := DB.Exec("PRAGMA synchronous = NORMAL").Error; err != nil {
+					return fmt.Errorf("failed to set SQLite synchronous mode: %w", err)
+				}
+			}
 		}
 	default:
 		return ErrDBType

@@ -15,6 +15,7 @@ import (
 	"github.com/temoto/robotstxt"
 
 	"github.com/asciimoo/nogon/logging"
+	"github.com/asciimoo/nogon/server/netguard"
 )
 
 const maxRobotsResponseSize = 8 * 1024 * 1024 // 8 MiB in bytes.
@@ -46,8 +47,9 @@ func NewRobotsCacheWithProxy(userAgent, proxy string) (*RobotsCache, error) {
 		cache:     make(map[string]*robotstxt.RobotsData),
 		userAgent: userAgent,
 		client: &http.Client{
-			Timeout:   10 * time.Second,
-			Transport: transportWithProxy(proxyURL),
+			Timeout:       10 * time.Second,
+			Transport:     transportWithProxy(proxyURL),
+			CheckRedirect: netguard.CheckRedirect,
 		},
 	}, nil
 }
@@ -86,6 +88,9 @@ func (r *RobotsCache) Allowed(ctx context.Context, rawURL string) bool {
 // Oversized files produce a disallow-all policy instead of partial rules.
 func (r *RobotsCache) fetch(ctx context.Context, origin string) *robotstxt.RobotsData {
 	robotsURL := origin + "/robots.txt"
+	if _, err := netguard.ValidateURLScheme(robotsURL); err != nil {
+		return nil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, robotsURL, nil)
 	if err != nil {
 		return nil

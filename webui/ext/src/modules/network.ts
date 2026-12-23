@@ -1,4 +1,6 @@
 const FETCHABLE_FAVICON_PROTOCOLS = new Set(['http:', 'https:']);
+const MAX_FAVICON_BYTES = 2 * 1024 * 1024; // 2 MiB
+const FAVICON_TIMEOUT_MS = 10_000;
 
 function isFetchableFaviconURL(rawURL: string): boolean {
   try {
@@ -13,8 +15,22 @@ async function fetchFavicon(url: string): Promise<string> {
   if (!isFetchableFaviconURL(url)) {
     return '';
   }
-  const response = await fetch(url);
-  let iconBytes = await response.blob();
+  const response = await fetch(url, { signal: AbortSignal.timeout(FAVICON_TIMEOUT_MS) });
+  if (!response.ok) {
+    return '';
+  }
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType && !contentType.toLowerCase().startsWith('image/')) {
+    return '';
+  }
+  const contentLength = Number(response.headers.get('content-length') ?? '0');
+  if (Number.isFinite(contentLength) && contentLength > MAX_FAVICON_BYTES) {
+    return '';
+  }
+  const iconBytes = await response.blob();
+  if (iconBytes.size > MAX_FAVICON_BYTES) {
+    return '';
+  }
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onloadend = () => {

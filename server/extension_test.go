@@ -223,3 +223,26 @@ func TestExtensionCORSAllowsNogonAndLegacyHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestExtensionRejectsMalformedOriginsAndUnsafeHeaders(t *testing.T) {
+	for _, origin := range []string{
+		"moz-extension://not-a-uuid",
+		"safari-web-extension://evil.example",
+		"moz-extension://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/extra",
+		"moz-extension://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:1234",
+		"chrome-extension://other-extension",
+	} {
+		if trustedBrowserExtensionOrigin(origin) {
+			t.Errorf("trustedBrowserExtensionOrigin(%q) = true, want false", origin)
+		}
+	}
+	_, handler := newTokenTestServer(t, false)
+	rec := testutil.ServeHTTP(t, handler, http.MethodOptions, "/api/add", nil, map[string]string{
+		"Origin":                         "safari-web-extension://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"Access-Control-Request-Method":  "POST",
+		"Access-Control-Request-Headers": "content-type,cookie,x-evil\r\nheader",
+	})
+	if got := rec.Header().Get("Access-Control-Allow-Headers"); got != defaultExtensionCORSAllowHeaders {
+		t.Errorf("Access-Control-Allow-Headers = %q, want safe default %q", got, defaultExtensionCORSAllowHeaders)
+	}
+}

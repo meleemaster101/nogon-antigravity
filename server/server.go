@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/gob"
 	"errors"
 	iofs "io/fs"
@@ -163,6 +164,10 @@ func newListener(cfg config.Server) (net.Listener, error) {
 	return net.Listen(network, address)
 }
 
+func isStaticAssetPath(p string) bool {
+	return strings.HasPrefix(p, "/static/") || p == "/favicon.ico"
+}
+
 func createHandler(cfg *config.Config, idx *indexer.Indexer, h func(*webContext), reloaders ...*configReloader) func(w http.ResponseWriter, r *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		requestConfig := cfg
@@ -196,7 +201,7 @@ func createHandler(cfg *config.Config, idx *indexer.Indexer, h func(*webContext)
 		} else {
 			c.Authenticated = true
 		}
-		if c.Authenticated && sessionStore != nil {
+		if c.Authenticated && sessionStore != nil && !isStaticAssetPath(r.URL.Path) {
 			if err := sessionStore.Refresh(c.Request, c.Response, storeName); err != nil {
 				serve500(c)
 				return
@@ -315,7 +320,7 @@ func authenticateAccessToken(c *webContext) bool {
 		if rules, err := user.ParseRules(); err == nil {
 			c.userRules = rules
 		}
-	} else if tok != c.Config.App.AccessToken {
+	} else if subtle.ConstantTimeCompare([]byte(tok), []byte(c.Config.App.AccessToken)) != 1 {
 		return false
 	}
 	c.settingsActor = configurationTokenActor(user, tok)
@@ -476,7 +481,7 @@ func withCSRF(handler endpointHandler) endpointHandler {
 			if token == "" {
 				token = c.Request.Header.Get("X-CSRF-Token")
 			}
-			if token != sToken {
+			if subtle.ConstantTimeCompare([]byte(token), []byte(sToken)) != 1 {
 				http.Error(c.Response, errCSRFMismatch.Error(), http.StatusForbidden)
 				return
 			}

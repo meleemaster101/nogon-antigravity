@@ -178,9 +178,19 @@ type (
 	FacetsResult = types.FacetsResult
 )
 
+const (
+	// MaxSearchLimit bounds the number of documents returned per search request.
+	MaxSearchLimit = 1000
+	// MaxFacetSize bounds the number of buckets returned per facet.
+	MaxFacetSize = 500
+)
+
 func addFacets(req *bleve.SearchRequest, sizes map[string]int) {
 	facetSize := func(definition searchschema.FacetDefinition) int {
 		if n := sizes[definition.Name]; n > 0 {
+			if n > MaxFacetSize {
+				return MaxFacetSize
+			}
 			return n
 		}
 		return definition.DefaultSize
@@ -1996,7 +2006,11 @@ func (i *Indexer) search(semanticConfig config.SemanticSearch, q *Query) (*Resul
 		req.Size = 0
 		req.Fields = nil
 	} else if q.Limit > 0 {
-		req.Size = q.Limit
+		if !q.MatchAll && q.Limit > MaxSearchLimit {
+			req.Size = MaxSearchLimit
+		} else {
+			req.Size = q.Limit
+		}
 	} else {
 		req.Size = 100
 	}
@@ -2225,6 +2239,27 @@ func (i *Indexer) getByDocID(id string, include resultInclude) *document.Documen
 		return nil
 	}
 	return i.resFromHit(res.Hits[0], include)
+}
+
+// GetByDocIDs fetches metadata for the specified Bleve document IDs in a
+// single query, keyed by document ID.
+func (i *Indexer) GetByDocIDs(ids []string) map[string]*document.Document {
+	if len(ids) == 0 {
+		return nil
+	}
+	q := bleve.NewDocIDQuery(ids)
+	req := bleve.NewSearchRequest(q)
+	req.Fields = allFields
+	req.Size = len(ids)
+	res, err := i.searchIndexes(req)
+	if err != nil || len(res.Hits) == 0 {
+		return nil
+	}
+	docs := make(map[string]*document.Document, len(res.Hits))
+	for _, hit := range res.Hits {
+		docs[hit.ID] = i.resFromHit(hit, 0)
+	}
+	return docs
 }
 
 func (i *Indexer) Iterate(fn func(*document.Document)) {

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/asciimoo/nogon/files"
+	"github.com/asciimoo/nogon/server/netguard"
 )
 
 type faviconTestTransport func(*http.Request) (*http.Response, error)
@@ -79,6 +80,7 @@ func TestDownloadFaviconBoundsBodyReads(t *testing.T) {
 }
 
 func TestDownloadFaviconLimitsResponseSize(t *testing.T) {
+	netguard.AllowPrivateIPsForTesting(t)
 	const limit = 8 * 1024 * 1024
 	body := bytes.Repeat([]byte("x"), limit+1)
 	var compressed bytes.Buffer
@@ -250,6 +252,21 @@ func TestHTMLLanguageHints(t *testing.T) {
 		got, ok := htmlLanguageHint(tc.html)
 		if ok != (tc.tag != "") || ok && got.Tag != tc.tag {
 			t.Errorf("hint=%+v, %v; want %s", got, ok, tc.tag)
+		}
+	}
+}
+
+func TestDownloadFaviconBlocksSSRF(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	for _, target := range []string{srv.URL + "/favicon.ico", "file:///etc/passwd"} {
+		d := &Document{URL: "https://example.com", faviconURL: target}
+		if err := d.DownloadFavicon("Nogon"); err == nil {
+			t.Errorf("DownloadFavicon(%q) unexpectedly succeeded", target)
 		}
 	}
 }

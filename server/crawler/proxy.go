@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"github.com/asciimoo/nogon/server/netguard"
 )
 
 // parseProxyURL validates the proxy formats supported by Nogon.
@@ -41,10 +42,13 @@ func parseProxyURL(raw string) (*url.URL, error) {
 }
 
 // transportWithProxy clones the default transport, overriding the proxy when set.
+// When no proxy is configured, SafeDialer blocks non-public target addresses.
 func transportWithProxy(proxyURL *url.URL) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if proxyURL != nil {
 		transport.Proxy = http.ProxyURL(proxyURL)
+	} else {
+		transport.DialContext = netguard.SafeDialer(nil).DialContext
 	}
 	return transport
 }

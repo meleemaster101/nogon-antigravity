@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
 	"net/url"
@@ -127,7 +128,7 @@ func serveOAuthRedirect(c *webContext) {
 		serve500(c)
 		return
 	}
-	callbackURL := c.Config.BaseURL("/api/oauth/callback") + "?provider=" + providerName
+	callbackURL := c.Config.BaseURL("/api/oauth/callback") + "?provider=" + url.QueryEscape(providerName)
 	redirectURL := provider.GetRedirectURL(oauth.NewRedirectURIRequest(entry.ClientID, callbackURL, state, entry.Scopes).WithPKCE(verifier))
 	http.Redirect(c.Response, c.Request, redirectURL, http.StatusFound)
 }
@@ -154,7 +155,7 @@ func serveOAuthCallback(c *webContext) {
 		return
 	}
 	storedState, ok := session.Values[oauthStateKey].(string)
-	if !ok || storedState == "" || storedState != state {
+	if !ok || storedState == "" || subtle.ConstantTimeCompare([]byte(storedState), []byte(state)) != 1 {
 		http.Error(c.Response, "invalid oauth state", http.StatusBadRequest)
 		return
 	}
@@ -204,7 +205,7 @@ func serveOAuthCallback(c *webContext) {
 			return
 		}
 	}
-	callbackURL := c.Config.BaseURL("/api/oauth/callback") + "?provider=" + providerName
+	callbackURL := c.Config.BaseURL("/api/oauth/callback") + "?provider=" + url.QueryEscape(providerName)
 	tokenResp, err := provider.GetToken(ctx, oauth.NewTokenRequest(
 		entry.ClientID, entry.ClientSecret, code, callbackURL,
 	).WithPKCE(verifier))

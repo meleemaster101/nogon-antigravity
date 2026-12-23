@@ -23,6 +23,7 @@ import (
 	"github.com/asciimoo/nogon/config"
 	"github.com/asciimoo/nogon/server/document"
 	"github.com/asciimoo/nogon/server/extractor/sdk"
+	"github.com/asciimoo/nogon/server/netguard"
 )
 
 // sampleJSONTemplate is based on real yt-dlp --dump-json output from
@@ -186,6 +187,7 @@ func writeFakeBinary(t *testing.T, jsonContent string) string {
 // startTestServer returns an httptest.Server that serves fake thumbnails and subtitles.
 func startTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	netguard.AllowPrivateIPsForTesting(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/subs.vtt":
@@ -463,6 +465,7 @@ func TestPreviewWithSubtitles(t *testing.T) {
 }
 
 func TestDownloadThumbnailRejectsOversizedResponse(t *testing.T) {
+	netguard.AllowPrivateIPsForTesting(t)
 	thumbnail := strings.Repeat("x", maxThumbSize+1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
@@ -800,6 +803,63 @@ func TestMaxConcurrentJobsValidation(t *testing.T) {
 		})
 		if err == nil {
 			t.Errorf("SetConfig() accepted max_concurrent_jobs=%v", value)
+		}
+	}
+}
+
+func TestSubtitleValidationAndURLChecks(t *testing.T) {
+	e := &YtdlpExtractor{}
+	if err := e.SetConfig(&config.Extractor{
+		Enable:  true,
+		Options: map[string]any{"binary": "/nonexistent-yt-dlp-should-not-run"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, badLang := range []string{"--exec=id", "-x", "../en", "en;id", "en fr", ""} {
+		info := &videoInfo{
+			WebpageURL: "https://www.youtube.com/watch?v=abc",
+			Subtitles:  map[string][]subtitleTrack{badLang: {{Ext: "vtt"}}},
+		}
+		if got := downloadSubtitleForLang(t.Context(), e, info, badLang); got != "" {
+			t.Errorf("downloadSubtitleForLang(%q) = %q, want empty", badLang, got)
+		}
+	}
+
+	badURLInfo := &videoInfo{
+		WebpageURL: "--exec=id",
+		Subtitles:  map[string][]subtitleTrack{"en": {{Ext: "vtt"}}},
+	}
+	if got := downloadSubtitleForLang(t.Context(), e, badURLInfo, "en"); got != "" {
+		t.Errorf("downloadSubtitleForLang with flag URL = %q, want empty", got)
+	}
+}
+
+func TestFetchInfoRejectsInvalidScheme(t *testing.T) {
+	e := &YtdlpExtractor{}
+	if err := e.SetConfig(&config.Extractor{
+		Enable:  true,
+		Options: map[string]any{"binary": "/nonexistent-yt-dlp-should-not-run"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, badURL := range []string{"--exec=id", "file:///etc/passwd", "ftp://example.com/v"} {
+		if _, err := e.fetchInfo(t.Context(), badURL); err == nil {
+			t.Errorf("fetchInfo(%q) expected error, got nil", badURL)
+		}
+	}
+}
+
+func TestDownloadThumbnailBlocksSSRF(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, target := range []string{srv.URL + "/thumb.jpg", "file:///etc/passwd"} {
+		if got := (&YtdlpExtractor{}).downloadThumbnail(t.Context(), target); got != "" {
+			t.Errorf("downloadThumbnail(%q) returned %d bytes, want empty", target, len(got))
 		}
 	}
 }

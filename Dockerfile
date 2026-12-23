@@ -10,7 +10,7 @@ COPY webui/app/package.json webui/app/
 COPY webui/components/package.json webui/components/
 
 RUN --mount=type=cache,id=nogon-npm,target=/root/.npm,sharing=locked \
-    npm ci \
+    npm ci --ignore-scripts \
       --workspace=@nogon/app \
       --workspace=@nogon/components
 

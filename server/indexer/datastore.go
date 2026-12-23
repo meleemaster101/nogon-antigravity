@@ -298,9 +298,13 @@ func readFileLocked(dataDir, subdir, key string) ([]byte, error) {
 			log.Warn().Err(cerr).Str("path", fpath).Msg("failed to close gzip reader")
 		}
 	}()
-	data, err := io.ReadAll(r)
+	const maxStoredDataBytes = 64 << 20 // 64 MiB
+	data, err := io.ReadAll(io.LimitReader(r, maxStoredDataBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("decompress data: %w", err)
+	}
+	if len(data) > maxStoredDataBytes {
+		return nil, fmt.Errorf("decompressed data exceeds %d MiB limit", maxStoredDataBytes>>20)
 	}
 	return data, nil
 }

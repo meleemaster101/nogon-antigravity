@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/asciimoo/nogon/files"
+	"github.com/asciimoo/nogon/server/netguard"
 
 	"github.com/rs/zerolog/log"
 )
@@ -94,9 +95,10 @@ func (d *Document) DownloadFavicon(userAgent string) error {
 		d.Favicon = d.faviconURL
 		return nil
 	}
-	cli := &http.Client{
-		Timeout: 10 * time.Second,
+	if _, err := netguard.ValidateURLScheme(d.faviconURL); err != nil {
+		return err
 	}
+	cli := netguard.NewSafeClient(10*time.Second, nil)
 	req, err := http.NewRequest("GET", d.faviconURL, nil)
 	if err != nil {
 		return err

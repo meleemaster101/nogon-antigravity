@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/asciimoo/nogon/config"
+	"github.com/asciimoo/nogon/server/netguard"
 )
 
 const defaultTimeout = 5 * time.Second
@@ -52,7 +53,10 @@ func NewHTTPClient(cfg *config.CrawlerConfig) (*HTTPClient, error) {
 	}
 	return &HTTPClient{
 		Client: &http.Client{
-			Timeout: timeout, Jar: jar, Transport: transportWithProxy(proxyURL),
+			Timeout:       timeout,
+			Jar:           jar,
+			Transport:     transportWithProxy(proxyURL),
+			CheckRedirect: netguard.CheckRedirect,
 		},
 		userAgent: cfg.UserAgent,
 		headers:   cfg.Headers,
@@ -62,6 +66,9 @@ func NewHTTPClient(cfg *config.CrawlerConfig) (*HTTPClient, error) {
 // Get sends a GET request with the configured request headers and context.
 // The caller must close the response body.
 func (c *HTTPClient) Get(ctx context.Context, rawURL string) (*http.Response, error) {
+	if _, err := netguard.ValidateURLScheme(rawURL); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err

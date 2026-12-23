@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
@@ -23,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -229,7 +231,7 @@ func serveIndex(c *webContext) {
 		content = bytes.Replace(content, []byte("<!--nogon-basic-search-->"), fragment.Bytes(), 1)
 	}
 	c.Response.Header().Set("Content-Type", "text/html; charset=utf-8")
-	c.Response.Header().Set("Content-Security-Policy", fmt.Sprintf("script-src 'strict-dynamic' 'nonce-%s'", c.nonce))
+	c.Response.Header().Set("Content-Security-Policy", fmt.Sprintf("script-src 'strict-dynamic' 'nonce-%s'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'", c.nonce))
 	if _, err := c.Response.Write(bytes.ReplaceAll(content, []byte("<script>"), fmt.Appendf(nil, `<script nonce="%s">`, c.nonce))); err != nil {
 		log.Warn().Err(err).Msg("failed to write index response")
 	}
@@ -340,9 +342,23 @@ func redirectExternalSearch(c *webContext, q string) {
 	c.Redirect(strings.Replace(c.Config.App.SearchURL, "{query}", escaped, 1))
 }
 
+func rejectRateLimited(c *webContext, retryAfter time.Duration) {
+	secs := int(retryAfter.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	c.Response.Header().Set("Retry-After", strconv.Itoa(secs))
+	http.Error(c.Response, "too many failed login attempts; try again later", http.StatusTooManyRequests)
+}
+
 func serveLogin(c *webContext) {
 	if c.Config.Server.OAuthOnly {
 		http.Error(c.Response, "password login disabled, use OAuth", http.StatusForbidden)
+		return
+	}
+	ip := clientIP(c.Request)
+	if allowed, retryAfter := loginRateLimiter.Allow(ip); !allowed {
+		rejectRateLimited(c, retryAfter)
 		return
 	}
 	var req struct {
@@ -354,15 +370,22 @@ func serveLogin(c *webContext) {
 	}
 	user, err := model.AuthenticateUser(req.Username, req.Password)
 	if err != nil {
+		loginRateLimiter.RecordFailure(ip)
 		http.Error(c.Response, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
+	loginRateLimiter.Reset(ip)
 	if saveLoginSession(c, user) {
 		c.JSON(map[string]string{"username": user.Username})
 	}
 }
 
 func serveTokenLogin(c *webContext) {
+	ip := clientIP(c.Request)
+	if allowed, retryAfter := loginRateLimiter.Allow(ip); !allowed {
+		rejectRateLimited(c, retryAfter)
+		return
+	}
 	var req struct {
 		Token string `json:"token"`
 	}
@@ -370,16 +393,18 @@ func serveTokenLogin(c *webContext) {
 		return
 	}
 	if !validLoginToken(c.Config, req.Token) {
+		loginRateLimiter.RecordFailure(ip)
 		http.Error(c.Response, "invalid token", http.StatusUnauthorized)
 		return
 	}
+	loginRateLimiter.Reset(ip)
 	if saveLoginSession(c, nil) {
 		c.JSON(map[string]string{"status": "ok"})
 	}
 }
 
 func validLoginToken(cfg *config.Config, token string) bool {
-	return cfg.App.AccessToken != "" && cfg.App.AccessToken == token
+	return cfg.App.AccessToken != "" && subtle.ConstantTimeCompare([]byte(cfg.App.AccessToken), []byte(token)) == 1
 }
 
 // A nil user identifies a login with the instance access token.
@@ -754,16 +779,23 @@ func serveBasicLogin(c *webContext, stylesheets []string) {
 	}
 	status := http.StatusOK
 	if c.Request.Method == http.MethodPost {
+		ip := clientIP(c.Request)
+		if allowed, retryAfter := loginRateLimiter.Allow(ip); !allowed {
+			rejectRateLimited(c, retryAfter)
+			return
+		}
 		var user *model.User
 		switch {
 		case page.Password:
 			var err error
 			user, err = model.AuthenticateUser(params.Get("username"), params.Get("password"))
 			if err != nil {
+				loginRateLimiter.RecordFailure(ip)
 				page.Error = "Invalid username or password."
 			}
 		case page.Token:
 			if !validLoginToken(c.Config, params.Get("token")) {
+				loginRateLimiter.RecordFailure(ip)
 				page.Error = "Invalid access token."
 			}
 		default:
@@ -771,6 +803,7 @@ func serveBasicLogin(c *webContext, stylesheets []string) {
 			return
 		}
 		if page.Error == "" {
+			loginRateLimiter.Reset(ip)
 			if saveLoginSession(c, user) {
 				http.Redirect(c.Response, c.Request, returnTo, http.StatusSeeOther)
 			}
@@ -898,6 +931,51 @@ func serveSearchHTTP(c *webContext, query *indexer.Query) {
 	}
 }
 
+const (
+	wsReadTimeout  = 60 * time.Second
+	wsPingInterval = 30 * time.Second
+	wsWriteTimeout = 10 * time.Second
+)
+
+func revalidateWebSocketAuth(c *webContext) bool {
+	if !c.Authenticated {
+		return true
+	}
+	if c.Config.App.UserHandling {
+		if c.settingsActor.proxy && c.Config.Server.ProxyAuthHeader != "" {
+			return strings.TrimSpace(c.Request.Header.Get(c.Config.Server.ProxyAuthHeader)) != ""
+		}
+		if c.settingsActor.token != [32]byte{} {
+			tok := requestAccessToken(c)
+			if tok == "" {
+				return false
+			}
+			u, err := model.GetUserByToken(tok)
+			return err == nil && u != nil && u.ID == c.UserID
+		}
+		if sessionStore == nil {
+			return false
+		}
+		session, err := sessionStore.Get(c.Request, storeName)
+		if err != nil || session == nil {
+			return false
+		}
+		u, err := model.GetUserByID(c.UserID)
+		return err == nil && sessionStore.userAuthenticated(session, u)
+	}
+	if c.Config.App.AccessToken != "" {
+		if tok := requestAccessToken(c); tok != "" {
+			return subtle.ConstantTimeCompare([]byte(tok), []byte(c.Config.App.AccessToken)) == 1
+		}
+		if sessionStore == nil {
+			return false
+		}
+		session, err := sessionStore.Get(c.Request, storeName)
+		return err == nil && session != nil && sessionStore.tokenAuthenticated(session, c.Config.App.AccessToken)
+	}
+	return true
+}
+
 // serveSearchWebSocket upgrades the connection and serves searches over WebSocket.
 func serveSearchWebSocket(c *webContext) {
 	upgrader := websocket.Upgrader{
@@ -916,10 +994,38 @@ func serveSearchWebSocket(c *webContext) {
 		}
 	}()
 	conn.SetReadLimit(maxSearchMessageBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
+	})
 	if lease, ok := c.Request.Context().Value(runtimeRequestKey{}).(*runtimeRequest); ok {
 		stop := context.AfterFunc(lease.sockets, func() { _ = conn.Close() })
 		defer stop()
 	}
+
+	var writeMu sync.Mutex
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		ticker := time.NewTicker(wsPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+				err := conn.WriteMessage(websocket.PingMessage, nil)
+				writeMu.Unlock()
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+	}()
+
 	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
@@ -928,13 +1034,24 @@ func serveSearchWebSocket(c *webContext) {
 			}
 			break
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
+		if c.reloader != nil {
+			c.Config = c.reloader.snapshot()
+		}
+		if !revalidateWebSocketAuth(c) {
+			writeMu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "session expired or revoked"))
+			writeMu.Unlock()
+			break
+		}
 		var query *indexer.Query
 		if err = json.Unmarshal(msg, &query); err != nil {
 			log.Error().Err(err).Msg("failed to parse query")
 			continue
 		}
-		if c.reloader != nil {
-			c.Config = c.reloader.snapshot()
+		if query == nil {
+			continue
 		}
 		// Semantic search is only available when the server has it enabled;
 		// otherwise honour the client's per-request flag.
@@ -960,7 +1077,11 @@ func serveSearchWebSocket(c *webContext) {
 			log.Error().Err(err).Msg("failed to marshal indexer results")
 			continue
 		}
-		if err := conn.WriteMessage(websocket.TextMessage, jr); err != nil {
+		writeMu.Lock()
+		_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+		err = conn.WriteMessage(websocket.TextMessage, jr)
+		writeMu.Unlock()
+		if err != nil {
 			log.Error().Err(err).Msg("failed to write websocket message")
 			break
 		}
@@ -1002,12 +1123,33 @@ func doSearch(idx *indexer.Indexer, query *indexer.Query, rules *config.Rules, u
 	if includeHistory {
 		// API searches still return indexed matches when optional history is unavailable.
 		_ = addPriorityHistory(res, userID, oq)
+		var missingIDs []string
+		seenIDs := make(map[string]struct{}, len(res.History)*2)
 		for _, h := range res.History {
 			if h.DocID != "" {
 				continue
 			}
-			if d := idx.GetByURLAndUser(h.URL, userID); d != nil {
-				populatePriorityResultDetails(h, d)
+			for _, uid := range []uint{userID, 0} {
+				id := document.GetDocID(uid, h.URL)
+				if _, seen := seenIDs[id]; !seen {
+					seenIDs[id] = struct{}{}
+					missingIDs = append(missingIDs, id)
+				}
+			}
+		}
+		if len(missingIDs) > 0 {
+			docsByID := idx.GetByDocIDs(missingIDs)
+			for _, h := range res.History {
+				if h.DocID != "" {
+					continue
+				}
+				d := docsByID[document.GetDocID(userID, h.URL)]
+				if d == nil {
+					d = docsByID[document.GetDocID(0, h.URL)]
+				}
+				if d != nil {
+					populatePriorityResultDetails(h, d)
+				}
 			}
 		}
 		if oq != "" && res.QuerySuggestion == "" {
@@ -2047,15 +2189,34 @@ func serveFile(c *webContext) {
 		return
 	}
 
-	// Verify the resolved file remains within its configured directory.
+	// Verify the resolved file remains within its configured directory and open
+	// it through os.OpenRoot to avoid a TOCTOU symlink swap.
 	resolvedDir, err := filepath.EvalSymlinks(filepath.Clean(files.ExpandHome(dir.Path)))
 	if err != nil || !files.HasPathPrefix(resolvedPath, resolvedDir) {
 		http.Error(c.Response, "file not found", http.StatusNotFound)
 		return
 	}
-
-	content, err := os.ReadFile(filePath)
+	relPath, err := filepath.Rel(resolvedDir, resolvedPath)
+	if err != nil || relPath == "" || relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || filepath.IsAbs(relPath) {
+		http.Error(c.Response, "file not found", http.StatusNotFound)
+		return
+	}
+	root, err := os.OpenRoot(resolvedDir)
 	if err != nil {
+		http.Error(c.Response, "file not found", http.StatusNotFound)
+		return
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.Open(relPath)
+	if err != nil {
+		http.Error(c.Response, "file not found", http.StatusNotFound)
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
 		http.Error(c.Response, "file not found", http.StatusNotFound)
 		return
 	}
@@ -2064,11 +2225,12 @@ func serveFile(c *webContext) {
 	// regardless of their extension, with no script or origin privileges.
 	c.Response.Header().Set("Content-Type", "application/octet-stream")
 	c.Response.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
-		"filename": filepath.Base(filePath),
+		"filename": filepath.Base(resolvedPath),
 	}))
+	c.Response.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	c.Response.Header().Set("X-Content-Type-Options", "nosniff")
 	c.Response.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
-	if _, err := c.Response.Write(content); err != nil {
+	if _, err := io.Copy(c.Response, f); err != nil {
 		log.Warn().Err(err).Msg("failed to write file response")
 	}
 }

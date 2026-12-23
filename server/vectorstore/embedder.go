@@ -276,7 +276,7 @@ func (e *Embedder) doEmbeddingRequestOnce(ctx context.Context, input any) (_ *em
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, &embeddingStatusError{statusCode: resp.StatusCode, body: string(respBody)}
 	}
 

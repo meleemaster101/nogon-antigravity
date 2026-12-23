@@ -7,6 +7,7 @@ package model
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"math"
@@ -19,6 +20,15 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+var dummyPasswordHash []byte
+
+func init() {
+	hash, err := bcrypt.GenerateFromPassword([]byte("nogon-timing-equalization-placeholder"), bcrypt.DefaultCost)
+	if err == nil {
+		dummyPasswordHash = hash
+	}
+}
 
 type accountPolicy struct {
 	userHandling  bool
@@ -106,7 +116,7 @@ type User struct {
 	CommonFields
 	Username  string `gorm:"uniqueIndex" json:"username"`
 	Password  string `json:"-"`
-	Token     string `json:"-"`
+	Token     string `gorm:"index" json:"-"`
 	IsAdmin   bool   `json:"is_admin"`
 	RulesJSON string `gorm:"column:rules_json;default:'{}'" json:"-"`
 	OAuthID   string `gorm:"index" json:"-"`
@@ -426,9 +436,15 @@ func deleteUser(query string, value any) error {
 func AuthenticateUser(username, password string) (*User, error) {
 	var u User
 	if err := DB.Where("username = ?", username).First(&u).Error; err != nil {
+		if len(dummyPasswordHash) > 0 {
+			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
+		}
 		return nil, ErrUserNotFound
 	}
 	if password == "" || u.Password == "" {
+		if len(dummyPasswordHash) > 0 {
+			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
+		}
 		return nil, ErrInvalidPassword
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(u.Password), []byte(password)); err != nil {
@@ -438,8 +454,14 @@ func AuthenticateUser(username, password string) (*User, error) {
 }
 
 func GetUserByToken(token string) (*User, error) {
+	if token == "" {
+		return nil, ErrUserNotFound
+	}
 	var u User
 	if err := DB.Where("token = ?", token).First(&u).Error; err != nil {
+		return nil, ErrUserNotFound
+	}
+	if subtle.ConstantTimeCompare([]byte(u.Token), []byte(token)) != 1 {
 		return nil, ErrUserNotFound
 	}
 	return &u, nil

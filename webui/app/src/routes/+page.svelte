@@ -2820,7 +2820,7 @@
         <p
           class="home-subtitle font-inter text-text-brand-secondary text-center text-sm md:text-lg"
         >
-          {@html config.subtitle}
+          {config.subtitle}
         </p>
       {/if}
     </div>
